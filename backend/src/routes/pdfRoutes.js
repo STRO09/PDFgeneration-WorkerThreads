@@ -27,8 +27,6 @@ router.use((req, res, next) => {
 // POST /api/pdf/generate - Generate PDF
 router.post('/generate', upload.none(), async (req, res) => {
   console.log('=== PDF GENERATE REQUEST RECEIVED ===');
-  console.log('Method:', req.method);
-  console.log('URL:', req.url);
   console.log('Body received');
   
   try {
@@ -99,7 +97,6 @@ router.get('/download/:jobId', async (req, res) => {
     }
 
     const pdfData = await pdfService.downloadPDF(jobId);
-    console.log("PDF DATA: ", pdfData);
     if (!pdfData) {
       return res.status(404).json({
         error: 'PDF not found'
@@ -189,8 +186,7 @@ router.get('/health', async (req, res) => {
 // GET /api/pdf/jobs - Get recent jobs
 router.get('/jobs', async (req, res) => {
   try {
-    const { limit = 50, userId } = req.query;
-    const jobs = await getRecentJobs(parseInt(limit), userId);
+    const jobs = await getRecentJobs();
     
     res.json({
       success: true,

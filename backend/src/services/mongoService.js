@@ -1,4 +1,3 @@
-
 import mongoose from 'mongoose';
 import { GridFSBucket } from 'mongodb';
 import logger from '../utils/logger.js';
@@ -7,7 +6,7 @@ import logger from '../utils/logger.js';
 let db = null;
 let gfs = null;
 
-// PDF Schema
+// PDF Schema - UPDATED with pdfData field
 const pdfSchema = new mongoose.Schema({
   jobId: { type: String, required: true, unique: true, index: true },
   userId: { type: String, index: true },
@@ -29,7 +28,12 @@ const pdfSchema = new mongoose.Schema({
   failedAt: Date,
   error: String,
   mongoFileId: mongoose.Schema.Types.ObjectId,
-  storageType: { type: String, enum: ['gridfs', 'document'], default: 'gridfs' }
+  storageType: { type: String, enum: ['gridfs', 'document'], default: 'gridfs' },
+  // CRITICAL: Add pdfData field
+  pdfData: {
+    type: Buffer,
+    required: false
+  }
 }, {
   timestamps: true
 });
@@ -79,6 +83,10 @@ export async function connectMongoDB() {
 
 export async function savePDFToMongoDB({ pdfBuffer, metadata }) {
   try {
+    console.log('💾 savePDFToMongoDB - START');
+    console.log('   Job ID:', metadata.jobId);
+    console.log('   Buffer size:', pdfBuffer.length);
+    
     const fileSize = pdfBuffer.length;
     const useGridFS = fileSize > 16 * 1024 * 1024; // 16MB threshold
     
@@ -86,6 +94,7 @@ export async function savePDFToMongoDB({ pdfBuffer, metadata }) {
     let storageType = useGridFS ? 'gridfs' : 'document';
     
     if (useGridFS) {
+      console.log('   Using GridFS (large file)');
       // Use GridFS for large files
       const uploadStream = gfs.openUploadStream(`${metadata.jobId}.pdf`, {
         metadata: {
@@ -106,34 +115,61 @@ export async function savePDFToMongoDB({ pdfBuffer, metadata }) {
       logger.info(`PDF saved to GridFS for job ${metadata.jobId}, size: ${fileSize} bytes`);
       
     } else {
-      // Store in document for small files
-      const pdfDoc = new PDFJob({
-        jobId: metadata.jobId,
-        ...metadata,
-        pdfData: pdfBuffer,
-        storageType: 'document'
-      });
+      console.log('   Using Document storage (small file)');
       
-      await pdfDoc.save();
-      fileId = pdfDoc._id;
+      // OPTION 1: Store PDF in the SAME document (SIMPLER)
+      // Find existing job and update it with PDF data
+      const existingJob = await PDFJob.findOne({ jobId: metadata.jobId });
+      
+      if (existingJob) {
+        console.log('   Found existing job, updating with pdfData');
+        
+        // Update existing job with PDF data
+        existingJob.pdfData = pdfBuffer;
+        existingJob.fileSize = fileSize;
+        existingJob.status = 'completed';
+        existingJob.progress = 100;
+        existingJob.storageType = 'document';
+        existingJob.completedAt = new Date();
+        existingJob.mongoFileId = existingJob._id; // Self-reference
+        
+        await existingJob.save();
+        fileId = existingJob._id;
+        
+        console.log('   ✅ Updated existing job with pdfData');
+        
+      } else {
+        console.log('   Creating new job document with pdfData');
+        // Create new document with PDF data
+        const pdfDoc = new PDFJob({
+          jobId: metadata.jobId,
+          title: metadata.title || '',
+          author: metadata.author || '',
+          subject: metadata.subject || '',
+          status: 'completed',
+          progress: 100,
+          fileSize: fileSize,
+          pdfData: pdfBuffer,
+          storageType: 'document',
+          mongoFileId: null, // Will be set after save
+          metadata: metadata
+        });
+        
+        await pdfDoc.save();
+        fileId = pdfDoc._id;
+        
+        // Set mongoFileId to self
+        pdfDoc.mongoFileId = pdfDoc._id;
+        await pdfDoc.save();
+        
+        console.log('   ✅ Created new job with pdfData');
+      }
       
       logger.info(`PDF saved to document for job ${metadata.jobId}, size: ${fileSize} bytes`);
     }
     
-    // Update job metadata
-    await PDFJob.findOneAndUpdate(
-      { jobId: metadata.jobId },
-      {
-        status: 'completed',
-        progress: 100,
-        fileSize,
-        mongoFileId: fileId,
-        storageType,
-        completedAt: new Date(),
-        updatedAt: new Date()
-      },
-      { upsert: true, new: true }
-    );
+    console.log('   File ID:', fileId);
+    console.log('💾 savePDFToMongoDB - END');
     
     return {
       insertedId: fileId,
@@ -143,6 +179,7 @@ export async function savePDFToMongoDB({ pdfBuffer, metadata }) {
     };
     
   } catch (error) {
+    console.error('❌ Error in savePDFToMongoDB:', error);
     logger.error('Error saving PDF to MongoDB:', error);
     
     // Update job status to failed
@@ -163,8 +200,20 @@ export async function savePDFToMongoDB({ pdfBuffer, metadata }) {
 
 export async function getPDFFromMongoDB(jobId) {
   try {
-    // Find job metadata
+    console.log('🔍 getPDFFromMongoDB - START');
+    console.log('   Looking for job:', jobId);
+    
+    // Find job - PDF should be in THIS document
     const job = await PDFJob.findOne({ jobId });
+    
+    console.log('   Job found?', !!job);
+    if (job) {
+      console.log('   Job status:', job.status);
+      console.log('   Storage type:', job.storageType);
+      console.log('   Has pdfData?', !!job.pdfData);
+      console.log('   pdfData length:', job.pdfData?.length || 0);
+      console.log('   mongoFileId:', job.mongoFileId);
+    }
     
     if (!job) {
       throw new Error(`Job ${jobId} not found`);
@@ -174,14 +223,11 @@ export async function getPDFFromMongoDB(jobId) {
       throw new Error(`PDF for job ${jobId} is not ready (status: ${job.status})`);
     }
     
-    if (!job.mongoFileId) {
-      throw new Error(`No file associated with job ${jobId}`);
-    }
-    
     let buffer = null;
     let stream = null;
     
     if (job.storageType === 'gridfs') {
+      console.log('   Getting from GridFS');
       // Get from GridFS
       const downloadStream = gfs.openDownloadStream(job.mongoFileId);
       
@@ -197,18 +243,38 @@ export async function getPDFFromMongoDB(jobId) {
       stream = gfs.openDownloadStream(job.mongoFileId);
       
     } else {
-      // Get from document
-      console.log("MONGOOOOOOO FILE ID :::::     ", job.mongoFileId);
-      const pdfDoc = await PDFJob.findById(job.mongoFileId);
-      if (!pdfDoc || !pdfDoc.pdfData) {
-        throw new Error(`PDF data not found for job ${jobId}`);
+      console.log('   Getting from Document storage');
+      
+      // PDF should be in the job document itself
+      if (!job.pdfData) {
+        console.error('   ❌ No pdfData in job document!');
+        console.log('   Available fields:', Object.keys(job.toObject()));
+        
+        // Fallback: Try to find by mongoFileId
+        if (job.mongoFileId) {
+          console.log('   Trying fallback: find by mongoFileId', job.mongoFileId);
+          const pdfDoc = await PDFJob.findById(job.mongoFileId);
+          if (pdfDoc && pdfDoc.pdfData) {
+            console.log('   ✅ Found pdfData in referenced document');
+            buffer = pdfDoc.pdfData;
+          }
+        }
+        
+        if (!buffer) {
+          throw new Error(`PDF data not found for job ${jobId}`);
+        }
+      } else {
+        console.log('   ✅ Found pdfData in main document');
+        buffer = job.pdfData;
       }
       
-      buffer = pdfDoc.pdfData;
-      // Create a simple readable stream from buffer
+      // Create stream
       const { Readable } = await import('stream');
       stream = Readable.from(buffer);
     }
+    
+    console.log('   Buffer size:', buffer?.length || 0);
+    console.log('🔍 getPDFFromMongoDB - END');
     
     return {
       buffer,
@@ -217,66 +283,40 @@ export async function getPDFFromMongoDB(jobId) {
     };
     
   } catch (error) {
+    console.error('❌ Error in getPDFFromMongoDB:', error);
     logger.error(`Error getting PDF for job ${jobId}:`, error);
     throw error;
   }
 }
 
-// In mongoService.js, update getJobMetadata:
 export async function getJobMetadata(jobId) {
   try {
-    console.log('🔍 MongoDB Query Debug:');
-    console.log('   Looking for jobId:', jobId);
-    console.log('   jobId type:', typeof jobId);
-    console.log('   jobId length:', jobId.length);
+    console.log('🔍 getJobMetadata for:', jobId);
     
-    // Try different query approaches
-    const job1 = await PDFJob.findOne({ jobId: jobId });
-    console.log('   Query 1 - findOne({jobId: jobId}):', job1 ? 'FOUND' : 'NOT FOUND');
+    const job = await PDFJob.findOne({ jobId });
     
-    const job2 = await PDFJob.findOne({ jobId: { $eq: jobId } });
-    console.log('   Query 2 - findOne({jobId: {$eq: jobId}}):', job2 ? 'FOUND' : 'NOT FOUND');
-    
-    // Try case-insensitive search
-    const job3 = await PDFJob.findOne({ 
-      jobId: { $regex: new RegExp(`^${jobId}$`, 'i') } 
-    });
-    console.log('   Query 3 - Case-insensitive:', job3 ? 'FOUND' : 'NOT FOUND');
-    
-    // Try to find any job
-    const allJobs = await PDFJob.find({}).limit(5).lean();
-    console.log('   First 5 jobs in DB:', allJobs.map(j => ({
-      id: j.jobId,
-      status: j.status,
-      title: j.title
-    })));
-    
-    // Check if the specific job exists
-    const foundJob = job1 || job2 || job3;
-    
-    if (foundJob) {
-      console.log('✅ MongoDB: Found job:', {
-        id: foundJob.jobId,
-        status: foundJob.status,
-        title: foundJob.title,
-        _id: foundJob._id
+    if (job) {
+      console.log('✅ Found job:', {
+        id: job.jobId,
+        status: job.status,
+        title: job.title
       });
-      console.log('   Raw document:', JSON.stringify(foundJob.toObject(), null, 2));
-      return foundJob.toObject();
+      return job.toObject();
     }
     
-    console.log('❌ MongoDB: Job not found with any query method');
+    console.log('❌ Job not found');
     return null;
     
   } catch (error) {
-    console.error('❌ MongoDB Error getting job metadata:', error);
-    console.error('Error stack:', error.stack);
+    console.error('❌ Error in getJobMetadata:', error);
     throw error;
   }
 }
 
 export async function updateJobStatus(jobId, updates) {
   try {
+    console.log('🔄 updateJobStatus:', jobId, updates);
+    
     const result = await PDFJob.findOneAndUpdate(
       { jobId },
       {
@@ -286,24 +326,56 @@ export async function updateJobStatus(jobId, updates) {
       { new: true, upsert: true }
     );
     
+    console.log('   Update result:', !!result);
     return result;
   } catch (error) {
+    console.error('❌ Error updating job status:', error);
     logger.error(`Error updating job status for ${jobId}:`, error);
     throw error;
   }
 }
 
-export async function getRecentJobs(limit = 50, userId = null) {
+export async function getRecentJobs(limit = 20) {
+  console.log("🎯 Fetching all recent jobs...");
   try {
-    const query = userId ? { userId } : {};
-    const jobs = await PDFJob.find(query)
+    const jobs = await PDFJob.find()
       .sort({ createdAt: -1 })
       .limit(limit)
-      .select('-pdfData') // Exclude binary data
+      .select('-pdfData -__v') // Exclude binary data and version key
       .lean();
     
-    return jobs;
+    console.log(`✅ Found ${jobs.length} jobs`);
+    
+    // Transform the data to match frontend expectations
+    const transformedJobs = jobs.map(job => {
+      // Map MongoDB status to frontend status
+      let frontendStatus;
+      switch(job.status) {
+        case 'queued': frontendStatus = 'queued'; break;
+        case 'processing': frontendStatus = 'processing'; break;
+        case 'completed': frontendStatus = 'completed'; break;
+        case 'failed': frontendStatus = 'failed'; break;
+        default: frontendStatus = 'queued';
+      }
+      
+      return {
+        id: job.jobId,
+        jobId: job.jobId,
+        status: frontendStatus,
+        progress: job.progress || 0,
+        title: job.title || 'Untitled',
+        createdAt: job.createdAt,
+        metadata: job,
+        // Add download URL if completed
+        ...(job.status === 'completed' && job.jobId ? {
+          downloadUrl: `/api/pdf/download/${job.jobId}`
+        } : {})
+      };
+    });
+    
+    return transformedJobs;
   } catch (error) {
+    console.error('❌ Error getting recent jobs:', error);
     logger.error('Error getting recent jobs:', error);
     throw error;
   }

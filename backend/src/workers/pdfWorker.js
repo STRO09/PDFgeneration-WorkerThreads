@@ -1,4 +1,3 @@
-
 import { workerData, parentPort, isMainThread } from 'worker_threads';
 import PDFDocument from 'pdfkit';
 import { fileURLToPath } from 'url';

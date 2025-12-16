@@ -86,12 +86,14 @@ const PDFGenerator: React.FC = () => {
   // Fetch initial worker stats
   useEffect(() => {
     fetchWorkerStats();
+    getAllRecentJobs();
     const statsInterval = setInterval(fetchWorkerStats, 10000);
     
     return () => {
       clearInterval(statsInterval);
       if (pollingInterval) clearInterval(pollingInterval);
     };
+
   }, []);
 
   // Poll job status when there's a current job
@@ -108,6 +110,17 @@ const PDFGenerator: React.FC = () => {
       };
     }
   }, [currentJob]);
+
+  const getAllRecentJobs = async () => {
+    try {
+      const recjobs = await pdfApi.getRecentJobs();
+      setRecentJobs(recjobs);
+    }
+    catch(error) {
+      console.log(error);
+      throw new Error(error);
+    }
+  }
 
   const fetchWorkerStats = async () => {
     try {
@@ -195,7 +208,7 @@ const PDFGenerator: React.FC = () => {
         duration: 3000,
       });
       
-      reset();
+      // reset();
       
     } catch (error: any) {
       console.error('Failed to generate PDF:', error);
