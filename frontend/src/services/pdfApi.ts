@@ -95,6 +95,12 @@ export interface WorkerStats {
   timestamp: string;
 }
 
+export interface FileUploadPayload {
+  file: File;
+  metadata?: PDFMetadata;
+}
+
+
 export const pdfApi = {
   // Generate a new PDF
   generatePDF: async (content: PDFContent, metadata?: PDFMetadata): Promise<GeneratePDFResponse> => {
@@ -156,6 +162,21 @@ export const pdfApi = {
       throw error;
     }
   },
+
+  // Add this method to pdfApi object:
+uploadAndConvertPDF: async (file: File, metadata?: PDFMetadata): Promise<GeneratePDFResponse> => {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('metadata', JSON.stringify(metadata || {}));
+  
+  const response = await axios.post(`${API_BASE_URL}/upload`, formData, {
+    headers: {
+      'Content-Type': 'multipart/form-data',
+    },
+  });
+  
+  return response.data;
+},
 
 
   // Setup Server-Sent Events for real-time updates

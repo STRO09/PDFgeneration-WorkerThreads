@@ -11,6 +11,9 @@ class PDFService {
 
   async generatePDF(content, metadata = {}) {
     const jobId = `job_${uuidv4()}`;
+
+      // Check if we have file data
+  const hasFileData = content.fileData && content.fileType;
     
     // Create job record
     const job = {
@@ -42,7 +45,7 @@ class PDFService {
       });
 
       
-        console.log('✅ workerPool.executeTask resolved with:', result);
+  console.log('✅ workerPool.executeTask resolved with:', result);
   console.log('Result has pdfBuffer?', !!result.pdfBuffer);
   console.log('pdfBuffer type:', typeof result.pdfBuffer);
   console.log('pdfBuffer length:', result.pdfBuffer?.length);

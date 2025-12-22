@@ -5,20 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast, Toaster } from 'react-hot-toast';
 import { pdfApi, type PDFContent, type PDFMetadata } from '../services/pdfApi';
-import { 
-  FileText, 
-  Loader2, 
-  Download, 
-  Clock, 
-  CheckCircle, 
-  XCircle,
-  Users,
-  BarChart3,
-  RefreshCw,
-  FileUp,
-  Type,
-  TextCursor
-} from 'lucide-react';
+import { Upload, FileText, Loader2, Download, Clock, CheckCircle, XCircle, Users, BarChart3, RefreshCw, FileUp, Type, TextCursor, File, FileType } from 'lucide-react';
 
 // Form validation schema
 const pdfSchema = z.object({
@@ -66,12 +53,17 @@ const PDFGenerator: React.FC = () => {
   const [recentJobs, setRecentJobs] = useState<JobInfo[]>([]);
   const [workerStats, setWorkerStats] = useState<WorkerStats | null>(null);
   const [pollingInterval, setPollingInterval] = useState<NodeJS.Timeout | null>(null);
-  
+  // Add file upload state to the component:
+  const [fileContent, setFileContent] = useState<string>('');
+  const [isUploading, setIsUploading] = useState(false);
+  const [fileName, setFileName] = useState<string>('');
+  const [fileType, setFileType] = useState<'txt' | 'doc' | 'docx' | null>(null);
+    
   const {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
-    reset
+    reset, setValue, getValues
   } = useForm<PDFFormData>({
     resolver: zodResolver(pdfSchema),
     defaultValues: {
@@ -202,7 +194,7 @@ const PDFGenerator: React.FC = () => {
       };
       
       setCurrentJob(newJob);
-      setRecentJobs(prev => [newJob, ...prev.slice(0, 4)]);
+      setRecentJobs(prev => [newJob, ...prev]);
       
       toast.success('PDF generation started!', {
         duration: 3000,
@@ -244,6 +236,72 @@ const PDFGenerator: React.FC = () => {
     }
   };
 
+
+const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  setIsUploading(true);
+  setFileName(file.name);
+  
+  const fileExtension = file.name.split('.').pop()?.toLowerCase();
+  setFileType(fileExtension as any);
+
+  try {
+    if (fileExtension === 'txt') {
+      // Handle TXT file
+      const text = await file.text();
+      setFileContent(text);
+      setValue('content', text);
+      
+      // Auto-populate title
+      const fileTitle = file.name.replace(/\.[^/.]+$/, "");
+      const currentTitle = getValues('title');
+      if (!currentTitle || currentTitle.trim() === '') {
+        setValue('title', fileTitle);
+      }
+      
+      toast.success('TXT file loaded successfully!');
+    } 
+    else if (fileExtension === 'docx') {
+      // Dynamic import to avoid build issues
+      const mammothModule = await import('mammoth');
+      const mammoth = mammothModule.default || mammothModule;
+      
+      const arrayBuffer = await file.arrayBuffer();
+      
+      try {
+        const result = await mammoth.extractRawText({ arrayBuffer: arrayBuffer });
+        const text = result.value;
+        setFileContent(text);
+        setValue('content', text);
+        
+        const fileTitle = file.name.replace(/\.[^/.]+$/, "");
+        const currentTitle = getValues('title');
+        if (!currentTitle || currentTitle.trim() === '') {
+          setValue('title', fileTitle);
+        }
+        
+        toast.success('DOCX file loaded successfully!');
+      } catch (error) {
+        console.error('DOCX parsing error:', error);
+        // Fallback
+        setFileContent(`[DOCX file: ${file.name}]\n\nUse TXT format for better text extraction.`);
+        setValue('content', `[DOCX file: ${file.name}]`);
+        toast.warning('DOCX uploaded (text extraction limited)');
+      }
+    }
+    else {
+      toast.error('Unsupported file type. Please upload TXT or DOCX files.');
+    }
+    
+  } catch (error) {
+    console.error('File read error:', error);
+    toast.error('Failed to read file');
+  } finally {
+    setIsUploading(false);
+  }
+};
   const getStatusIcon = (status: JobInfo['status']) => {
     switch (status) {
       case 'queued':
@@ -361,21 +419,65 @@ const PDFGenerator: React.FC = () => {
                 )}
               </div>
 
-              {/* Content - Highlighted */}
+             {/* Content - Highlighted */}
               <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <TextCursor className="h-5 w-5 text-blue-600" />
-                  <label className="block text-lg font-semibold text-gray-900">
-                    Content *
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <TextCursor className="h-5 w-5 text-blue-600" />
+                    <label className="block text-lg font-semibold text-gray-900">
+                      Content *
+                    </label>
+                  </div>
+                  
+                  <label className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-50 to-purple-50 text-blue-700 rounded-lg cursor-pointer hover:from-blue-100 hover:to-purple-100 transition">
+                    <Upload className="h-4 w-4" />
+                    <span className="text-sm font-medium">Upload File</span>
+                    <input
+                      type="file"
+                      accept=".txt,.doc,.docx"
+                      className="hidden"
+                      onChange={handleFileUpload}
+                      disabled={isUploading || isSubmitting}
+                    />
                   </label>
                 </div>
+                
+                {fileName && (
+                  <div className="flex items-center gap-2 p-3 bg-green-50 rounded-lg border border-green-200">
+                    <File className="h-5 w-5 text-green-600" />
+                    <div className="flex-1">
+                      <div className="font-medium text-green-800">{fileName}</div>
+                      <div className="text-sm text-green-600">
+                        {fileType === 'txt' ? 'Text file' : 'Word document'} uploaded
+                        {isUploading && ' (Processing...)'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFileName('');
+                        setFileContent('');
+                        setFileType(null);
+                      }}
+                      className="text-red-600 hover:text-red-800"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+                
                 <textarea
                   {...register('content')}
                   rows={10}
+                  value={fileContent}
+                  onChange={(e) => {
+                    setFileContent(e.target.value);
+                    register('content').onChange(e);
+                  }}
                   className={`w-full px-6 py-4 text-base rounded-xl border-2 ${
                     errors.content ? 'border-red-300 bg-red-50' : 'border-blue-200 hover:border-blue-300 focus:border-blue-500'
                   } focus:ring-4 focus:ring-blue-100 focus:border-blue-500 outline-none transition-all shadow-sm resize-y`}
-                  placeholder="Enter your document content here..."
+                  placeholder="Enter your document content here or upload a file..."
                   disabled={isSubmitting}
                 />
                 {errors.content && (
@@ -385,8 +487,8 @@ const PDFGenerator: React.FC = () => {
                   </p>
                 )}
                 <div className="text-sm text-gray-500 flex justify-between">
-                  <span>Minimum 1 character required</span>
-                  <span>Maximum 5000 characters</span>
+                  <span>Upload .txt, .doc, or .docx files</span>
+                  <span>Or type content directly above</span>
                 </div>
               </div>
 
@@ -646,7 +748,8 @@ const PDFGenerator: React.FC = () => {
                     </div>
                     
                     <div className="text-xs text-gray-500 mb-3">
-                      {job.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {job.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} || 
+                      
                     </div>
                     
                     <div className="flex items-center justify-between">

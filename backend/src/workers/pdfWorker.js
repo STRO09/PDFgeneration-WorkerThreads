@@ -18,6 +18,71 @@ parentPort.postMessage({
   workerId: workerId
 });
 
+// Simple text extraction for .docx files (without mammoth)
+function extractTextFromDocx(buffer) {
+  try {
+    // .docx is a zip file containing XML
+    // Simple regex to extract text from Word's XML
+    const text = buffer.toString('utf-8');
+    
+    // Very basic extraction - remove XML tags
+    const cleanText = text
+      .replace(/<[^>]+>/g, ' ') // Remove XML tags
+      .replace(/&[a-z]+;/g, ' ') // Remove HTML entities
+      .replace(/\s+/g, ' ') // Collapse multiple spaces
+      .trim();
+    
+    // If we got some text, return it
+    if (cleanText.length > 100) {
+      return cleanText;
+    }
+    
+    // Otherwise try to extract from the raw buffer
+    const rawText = buffer.toString('utf-8', 0, Math.min(buffer.length, 10000));
+    const lines = rawText.split('\n').filter(line => 
+      line.trim().length > 0 && 
+      !line.includes('<?xml') && 
+      !line.includes('<w:')
+    );
+    
+    return lines.join('\n') || '[Word document content extracted partially]';
+  } catch (error) {
+    console.error('Simple DOCX extraction error:', error);
+    return '[Word document - use TXT for better results]';
+  }
+}
+
+// Try to extract text from any file buffer
+function extractTextFromBuffer(buffer, fileType) {
+  try {
+    if (fileType === '.txt') {
+      return buffer.toString('utf-8');
+    }
+    else if (fileType === '.docx') {
+      return extractTextFromDocx(buffer);
+    }
+    else if (fileType === '.doc') {
+      // .doc files are binary - we can't parse them easily
+      return '[.DOC file - Please convert to TXT or DOCX format]';
+    }
+    else if (fileType === '.pdf') {
+      // PDF files need special parsing
+      return '[PDF file content preserved as-is]';
+    }
+    else {
+      // Try UTF-8, then fallback
+      try {
+        return buffer.toString('utf-8');
+      } catch {
+        return `[Binary file of type ${fileType}]`;
+      }
+    }
+  } catch (error) {
+    console.error('Text extraction error:', error);
+    return `[Error extracting text from ${fileType} file]`;
+  }
+}
+
 async function generatePDF(content, metadata) {
   return new Promise((resolve, reject) => {
     try {
@@ -46,10 +111,11 @@ async function generatePDF(content, metadata) {
       });
 
       // Add title if provided
-      if (metadata.title) {
+      if (metadata.title || metadata.originalFilename) {
+        const title = metadata.title || metadata.originalFilename.replace(/\.[^/.]+$/, "");
         doc.fontSize(24)
            .font('Helvetica-Bold')
-           .text(metadata.title, { 
+           .text(title, { 
              align: 'center',
              underline: true 
            })
@@ -70,62 +136,39 @@ async function generatePDF(content, metadata) {
          .text(`Generated: ${new Date().toLocaleDateString()}`, { align: 'left' })
          .moveDown();
 
-      // Add content based on type
+      // Handle content
       doc.fontSize(12)
          .fillColor('#000');
       
-      if (content.text) {
-        doc.text(content.text, {
-          align: 'left',
-          lineGap: 5,
-          paragraphGap: 10
-        });
-        
-        parentPort.postMessage({ 
-          type: 'progress', 
-          taskId: metadata.taskId,
-          progress: 50 
-        });
+      let contentToAdd = '';
+      
+      // If we have file data, extract text from it
+      if (content.fileData && metadata.fileType) {
+        try {
+          const buffer = Buffer.from(content.fileData, 'base64');
+          contentToAdd = extractTextFromBuffer(buffer, metadata.fileType);
+        } catch (error) {
+          console.error('Error processing file data:', error);
+          contentToAdd = `[Error processing ${metadata.fileType} file]`;
+        }
       }
-
-      if (content.html) {
-        // Simple HTML to text conversion
-        const text = content.html
-          .replace(/<[^>]*>/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        
-        doc.text(text, {
-          align: 'left',
-          lineGap: 5,
-          paragraphGap: 10
-        });
-        
-        parentPort.postMessage({ 
-          type: 'progress', 
-          taskId: metadata.taskId,
-          progress: 50 
-        });
+      else if (content.text) {
+        contentToAdd = content.text;
       }
-
-      if (content.fields && Array.isArray(content.fields)) {
-        content.fields.forEach((field, index) => {
-          doc.font('Helvetica-Bold')
-             .text(`${field.label}:`, { continued: true })
-             .font('Helvetica')
-             .text(` ${field.value}`);
-          
-          if (index < content.fields.length - 1) {
-            doc.moveDown(0.5);
-          }
-        });
-        
-        parentPort.postMessage({ 
-          type: 'progress', 
-          taskId: metadata.taskId,
-          progress: 50 
-        });
-      }
+      
+      // Add the content to PDF
+      doc.text(contentToAdd, {
+        align: 'left',
+        lineGap: 5,
+        paragraphGap: 10,
+        width: doc.page.width - 100 // Account for margins
+      });
+      
+      parentPort.postMessage({ 
+        type: 'progress', 
+        taskId: metadata.taskId,
+        progress: 50 
+      });
 
       // Add page numbers and footer
       let pageNumber = 0;
@@ -180,7 +223,8 @@ async function generatePDF(content, metadata) {
         resolve({
           pdfBuffer: base64PDF,
           size: pdfBuffer.length,
-          pages: pageNumber
+          pages: pageNumber,
+          originalFileType: metadata.fileType
         });
       });
 

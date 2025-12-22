@@ -3,11 +3,27 @@ import multer from 'multer';
 import pdfService from '../services/pdfService.js';
 import { getRecentJobs, cleanupOldJobs } from '../services/mongoService.js';
 import logger from '../utils/logger.js';
+import fs from 'fs/promises';
+import { extname } from 'path';
 
 const router = express.Router();
+
+const storage = multer.memoryStorage();
 const upload = multer({
+  storage,
   limits: {
-    fileSize: parseInt(process.env.MAX_PDF_SIZE_MB) * 1024 * 1024 || 50 * 1024 * 1024
+    fileSize: parseInt(process.env.MAX_PDF_SIZE_MB) * 1024 * 1024 || 50 * 1024 * 1024,
+    files: 1
+  },
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ['.txt', '.doc', '.docx', '.pdf'];
+    const ext = extname(file.originalname).toLowerCase();
+    
+    if (allowedTypes.includes(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error(`File type ${ext} not allowed. Allowed types: ${allowedTypes.join(', ')}`));
+    }
   }
 });
 
@@ -276,6 +292,77 @@ router.get('/stream/:jobId', async (req, res) => {
     logger.error(`Error setting up SSE for job ${req.params.jobId}:`, error);
     res.status(500).json({
       error: 'Failed to setup real-time updates'
+    });
+  }
+});
+
+
+// POST /api/pdf/upload - Upload and convert file to PDF
+router.post('/upload', upload.single('file'), async (req, res) => {
+  console.log('=== FILE UPLOAD REQUEST RECEIVED ===');
+  
+  try {
+    const { file } = req;
+    const metadata = req.body.metadata ? JSON.parse(req.body.metadata) : {};
+    
+    if (!file) {
+      return res.status(400).json({
+        error: 'No file uploaded'
+      });
+    }
+    
+    console.log(`File received: ${file.originalname}, size: ${file.size} bytes, type: ${file.mimetype}`);
+    
+    // Extract content based on file type
+    const content = file.buffer.toString('base64');
+    const fileExtension = extname(file.originalname).toLowerCase();
+    
+    // if (fileExtension === '.txt') {
+    //   // TXT file - read as text
+    //   content = file.buffer.toString('utf-8');
+    //   console.log('TXT file content extracted, length:', content.length);
+      
+    // } else if (fileExtension === '.doc' || fileExtension === '.docx') {
+    //   // Word document - we'll need a library to parse it
+    //   // For now, we'll store the buffer and let the worker handle it
+    //   content = file.buffer.toString('base64'); // Store as base64
+    //   console.log('Word file stored as base64');
+      
+    //   // Add file type info to metadata
+    //   metadata.fileType = fileExtension;
+    //   metadata.originalFilename = file.originalname;
+      
+    // } else if (fileExtension === '.pdf') {
+    //   // PDF file - just store it
+    //   content = file.buffer.toString('base64');
+    //   metadata.fileType = 'pdf';
+    //   console.log('PDF file stored as base64');
+    // }
+    
+    // Call pdfService with the extracted content
+    const result = await pdfService.generatePDF(
+      { 
+        text: content,
+        fileData: file.buffer.toString('base64'),
+        fileType: fileExtension
+      }, 
+      metadata
+    );
+    
+    res.status(202).json({
+      success: true,
+      message: 'File upload and PDF conversion started',
+      ...result
+    });
+    
+    console.log('=== FILE UPLOAD RESPONSE SENT ===');
+    
+  } catch (error) {
+    console.error('=== FILE UPLOAD ERROR ===', error);
+    
+    res.status(500).json({
+      error: 'Failed to upload and convert file',
+      details: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
   }
 });
